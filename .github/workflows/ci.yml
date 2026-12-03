@@ -1,0 +1,153 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  MIN_COVERAGE: "85"
+
+jobs:
+  # 1) BUILD: тәуелділіктер, синтаксис тексеру, пакет жинау
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Compile check
+        run: python -m compileall -q student_registration
+      - name: Build package
+        run: python -m build
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  # 2) TEST: unit test + coverage (Python 3.11 және 3.12)
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Run unit tests with coverage
+        run: >
+          python -m pytest
+          --junitxml=reports/junit.xml
+          --cov=student_registration --cov-branch
+          --cov-report=json:reports/coverage.json
+          --cov-report=xml:reports/coverage.xml
+          --cov-report=html:reports/htmlcov
+          --cov-report=term-missing
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-py${{ matrix.python-version }}
+          path: reports/
+
+  # 3) STATIC ANALYSIS: flake8 (стиль) + bandit (қауіпсіздік)
+  analysis:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - name: flake8
+        run: |
+          mkdir -p reports
+          python -m flake8 student_registration tests scripts --output-file=reports/flake8.txt
+      - name: bandit
+        if: always()
+        run: python -m bandit -r student_registration -f json -o reports/bandit.json
+      - name: Upload analysis reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: analysis-reports
+          path: reports/
+
+  # 4) QUALITY GATE: барлық шарт орындалмаса, Deploy-ға жол жабық
+  quality-gate:
+    needs: [test, analysis]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-reports-py3.12
+          path: reports/
+      - uses: actions/download-artifact@v4
+        with:
+          name: analysis-reports
+          path: reports/
+      - name: Quality Gate
+        run: python scripts/quality_gate.py --reports reports --min-coverage "$MIN_COVERAGE"
+      - name: Upload gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-gate-report
+          path: reports/quality_gate.json
+          if-no-files-found: ignore
+
+  # 5) DEPLOY: тек main тармағында және Quality Gate өткенде (оқу жобасында - имитация)
+  deploy:
+    needs: quality-gate
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Deploy to staging (simulation)
+        run: |
+          ls -l dist/
+          echo "Deploy: пакет staging ортасына жіберілді (имитация)"
+
+  # 6) NOTIFICATION: нәтиже әрдайым Job Summary-ге жазылады
+  notify:
+    needs: [build, test, analysis, quality-gate, deploy]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write summary
+        run: |
+          if [ "${{ contains(needs.*.result, 'failure') }}" = "true" ]; then S=failure; else S=success; fi
+          python scripts/notify.py --status "$S"
+      # Slack-қа жіберу үшін (repository secret SLACK_WEBHOOK_URL қосылғаннан кейін):
+      # - name: Slack
+      #   if: failure()
+      #   run: >
+      #     curl -X POST -H 'Content-type: application/json'
+      #     --data '{"text":"CI failed: ${{ github.repository }} ${{ github.sha }}"}'
+      #     "${{ secrets.SLACK_WEBHOOK_URL }}"
