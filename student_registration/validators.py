@@ -22,7 +22,7 @@ def validate_age(age):
     """Жас: бүтін сан, MIN_AGE..MAX_AGE аралығы (шекаралар кіреді)."""
     if isinstance(age, bool) or not isinstance(age, int):
         return False
-    return MIN_AGE < age <= MAX_AGE
+    return MIN_AGE <= age <= MAX_AGE
 
 
 def validate_email(email):
