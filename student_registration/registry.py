@@ -1,4 +1,7 @@
-"""Студенттерді тіркеу, іздеу, жою және статистика."""
+"""Студенттерді тіркеу, іздеу, жою, статистика және CSV импорт/экспорт."""
+import csv
+import io
+
 from .validators import (validate_age, validate_email, validate_group,
                          validate_name, validate_phone)
 
@@ -64,3 +67,32 @@ class StudentRegistry:
             per_group[student["group"]] = per_group.get(student["group"], 0) + 1
         average = round(sum(s["age"] for s in self._students.values()) / total, 1) if total else 0.0
         return {"total": total, "average_age": average, "per_group": per_group}
+
+    def to_csv(self):
+        """Барлық студентті CSV мәтіні ретінде қайтарады."""
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=["name", "age", "email", "phone", "group"],
+                                lineterminator="\n")
+        writer.writeheader()
+        for student in sorted(self._students.values(), key=lambda s: s["email"]):
+            writer.writerow(student)
+        return buffer.getvalue()
+
+    def save_csv(self, path):
+        """CSV файлға сақтайды, жазылған жол санын қайтарады."""
+        text = self.to_csv()
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+        return len(self._students)
+
+    def load_csv(self, path):
+        """CSV файлдан студенттерді жүктейді: (қосылғаны, қателер тізімі)."""
+        added, errors = 0, []
+        with open(path, encoding="utf-8", newline="") as handle:
+            for number, row in enumerate(csv.DictReader(handle), start=2):
+                try:
+                    self.register(row["name"], int(row["age"]), row["email"], row["phone"], row["group"])
+                    added += 1
+                except (RegistrationError, ValueError, KeyError) as error:
+                    errors.append(f"жол {number}: {error}")
+        return added, errors
